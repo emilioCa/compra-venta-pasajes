@@ -5,13 +5,20 @@ from fastapi import APIRouter, Path, Query
 
 from app.config import config
 from app.dependencias import BD, Ahora, errores
-from app.schemas import ID_MAXIMO, AsientoOut, CiudadOut, ViajeOut
+from app.schemas import ID_MAXIMO, AsientoOut, CiudadOut, ConfiguracionOut, ViajeOut
 from app.services import viajes
 
 router = APIRouter(tags=["Viajes"])
 
 IdRuta = Annotated[int, Path(ge=1, le=ID_MAXIMO)]
 IdConsulta = Annotated[int, Query(ge=1, le=ID_MAXIMO)]
+
+
+@router.get("/configuracion", summary="Parámetros que necesita un cliente")
+def obtener_configuracion() -> ConfiguracionOut:
+    return ConfiguracionOut(
+        zona_horaria=config.zona_horaria, max_asientos_reserva=config.max_asientos_reserva
+    )
 
 
 @router.get("/ciudades", summary="Listar ciudades")

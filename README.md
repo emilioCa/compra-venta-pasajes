@@ -22,7 +22,7 @@ El seed se puede repetir; solo agrega los viajes que falten. Pruebas: `.venv\Scr
 
 Permite buscar un viaje, elegir asientos en el mapa del bus, reservar, simular un pago aprobado o rechazado y anular pasajes. "Rellenar con datos de prueba" completa el formulario y "Actividad de la API" muestra cada llamada con su JSON.
 
-La reserva abierta queda en la dirección de la página, así que se puede recargar sin perderla. Con "Consultar código" se abre cualquier reserva o pasaje.
+La reserva o el pasaje abierto queda en la dirección de la página, así que se puede recargar sin perderlo. Con "Consultar código" se abre cualquier reserva o pasaje.
 
 ## Endpoints
 
@@ -30,6 +30,7 @@ Todos llevan el prefijo `/api/v1`.
 
 | Método y ruta | Función |
 |---|---|
+| `GET /configuracion` | Zona horaria y máximo de asientos por reserva |
 | `GET /ciudades` | Listar ciudades |
 | `GET /viajes?origen_id=&destino_id=&fecha=&pasajeros=` | Buscar viajes |
 | `GET /viajes/{id}` | Detalle de un viaje |
@@ -74,12 +75,12 @@ Invoke-RestMethod "$api/pasajes/$($pago.pasajes[0])/anulacion" -Method Post
 
 - **Reserva:** bloquea los asientos 10 minutos. Si no se paga, vence y se liberan. Reservar varios asientos es todo o nada.
 - **Pago simulado:** `tok_aprobado` aprueba y `tok_rechazado` rechaza (402). No envíes datos de tarjetas.
-- **`Idempotency-Key`:** obligatoria al pagar. Repetirla devuelve el resultado original sin cobrar de nuevo; tras un rechazo, reintenta con otra.
+- **`Idempotency-Key`:** obligatoria al pagar y opcional, pero recomendada, al reservar. Si se pierde la respuesta, repetir la solicitud con la misma clave no cobra ni reserva de nuevo. Tras un pago rechazado, reintenta con otra.
 - **Anulación:** por pasaje, hasta 4 horas antes de la salida, con reembolso del 85 %.
-- **Acceso:** no hay usuarios. Quien conoce el código de una reserva o pasaje puede verlo y operarlo.
-- **Fechas:** se buscan y se muestran en hora de Chile (`America/Santiago`).
+- **Acceso:** no hay usuarios. El código de una reserva da acceso a ella y a todos sus pasajes; el de un pasaje, solo a ese pasaje.
+- **Fechas:** se buscan y se muestran en la zona configurada, por defecto la de Chile (`America/Santiago`).
 
-Los errores tienen siempre la misma forma; los de validación agregan `detalles`:
+Los errores tienen siempre la misma forma; los de validación agregan `detalles`. Si la base de datos está ocupada se responde 503 y conviene reintentar:
 
 ```json
 {"error": {"codigo": "ASIENTO_NO_DISPONIBLE", "mensaje": "Asientos no disponibles: 7"}}

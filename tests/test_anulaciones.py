@@ -45,3 +45,12 @@ def test_no_se_anula_un_pasaje_sin_pagar(api):
 def test_pasaje_inexistente(api):
     assert anular(api, "NOEXISTE").status_code == 404
     assert api.http.get("/pasajes/NOEXISTE").status_code == 404
+
+
+def test_un_pasaje_no_da_acceso_a_su_reserva(api):
+    reserva = api.comprar(1, 2)
+    uno, dos = reserva["pasajes"]
+    respuestas = api.http.get(f"/pasajes/{uno['codigo']}").text + anular(api, uno["codigo"]).text
+    for ajeno in (reserva["codigo"], reserva["email"], dos["codigo"], dos["documento"]):
+        assert ajeno not in respuestas
+    assert api.http.get(f"/reservas/{uno['codigo']}").status_code == 404

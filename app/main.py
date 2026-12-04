@@ -35,7 +35,7 @@ def crear_app(database_url: str = config.database_url) -> FastAPI:
     app.state.bd = bd
     registrar_manejadores(app)
     for modulo in (viajes, reservas, pasajes):
-        app.include_router(modulo.router, prefix="/api/v1", responses=errores(422))
+        app.include_router(modulo.router, prefix="/api/v1", responses=errores(422, 500, 503))
 
     @app.get("/", include_in_schema=False)
     def inicio() -> RedirectResponse:

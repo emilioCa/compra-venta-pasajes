@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 from datetime import datetime, timedelta
 
@@ -6,7 +7,15 @@ from sqlalchemy.orm import Session
 
 from app.config import config
 from app.errors import conflicto, no_encontrado
-from app.models import EstadoPasaje, EstadoReserva, Ocupacion, Pasaje, Reserva, Viaje
+from app.models import (
+    ClaveReserva,
+    EstadoPasaje,
+    EstadoReserva,
+    Ocupacion,
+    Pasaje,
+    Reserva,
+    Viaje,
+)
 from app.schemas import PasajeOut, ReembolsoOut, ReservaIn, ReservaOut
 from app.services.viajes import asientos_ocupados
 
@@ -43,8 +52,26 @@ def buscar_reserva(s: Session, codigo: str) -> Reserva:
     return reserva
 
 
-def crear_reserva(s: Session, ahora: datetime, datos: ReservaIn) -> Reserva:
+def crear_reserva(
+    s: Session, ahora: datetime, datos: ReservaIn, clave: str | None = None
+) -> Reserva:
+    """Con una clave ya usada devuelve la reserva que creó, en su estado actual."""
     expirar_vencidas(s, ahora)
+    if clave is None:
+        return _reservar(s, ahora, datos)
+
+    huella = hashlib.sha256(datos.model_dump_json().encode()).hexdigest()
+    previa = s.get(ClaveReserva, clave)
+    if previa is not None:
+        if previa.huella != huella:
+            raise conflicto("CLAVE_REUTILIZADA", "La Idempotency-Key ya se usó con otros datos")
+        return previa.reserva
+    reserva = _reservar(s, ahora, datos)
+    s.add(ClaveReserva(clave=clave, huella=huella, reserva=reserva))
+    return reserva
+
+
+def _reservar(s: Session, ahora: datetime, datos: ReservaIn) -> Reserva:
     viaje = s.get(Viaje, datos.viaje_id)
     if viaje is None:
         raise no_encontrado(f"viaje {datos.viaje_id}")
@@ -114,7 +141,6 @@ def pasaje_out(p: Pasaje, ahora: datetime) -> PasajeOut:
     return PasajeOut(
         codigo=p.codigo,
         estado=EstadoPasaje.ANULADO if _vencida(p.reserva, ahora) else p.estado,
-        reserva_codigo=p.reserva.codigo,
         viaje_id=viaje.id,
         origen=viaje.ruta.origen.nombre,
         destino=viaje.ruta.destino.nombre,

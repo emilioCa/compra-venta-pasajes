@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Header
 
-from app.dependencias import BD, Ahora, errores
+from app.dependencias import BD, Ahora, Reloj, errores
 from app.errors import ErrorDominio
 from app.models import EstadoPago
 from app.schemas import PagoIn, PagoOut, ReservaIn, ReservaOut
@@ -10,11 +10,19 @@ from app.services import pagos, reservas
 
 router = APIRouter(prefix="/reservas", tags=["Reservas"])
 
+CabeceraClave = Header(min_length=1, max_length=100)
+
 
 @router.post("", status_code=201, summary="Reservar asientos", responses=errores(404, 409))
-def crear_reserva(bd: BD, ahora: Ahora, datos: ReservaIn) -> ReservaOut:
-    with bd.escritura.begin() as s:
-        return reservas.reserva_out(reservas.crear_reserva(s, ahora, datos), ahora)
+def crear_reserva(
+    bd: BD,
+    reloj: Reloj,
+    datos: ReservaIn,
+    idempotency_key: Annotated[str | None, CabeceraClave] = None,
+) -> ReservaOut:
+    with bd.transaccion(reloj) as (s, ahora):
+        reserva = reservas.crear_reserva(s, ahora, datos, idempotency_key)
+        return reservas.reserva_out(reserva, ahora)
 
 
 @router.get("/{codigo}", summary="Consultar una reserva", responses=errores(404))
@@ -29,8 +37,8 @@ def obtener_reserva(bd: BD, ahora: Ahora, codigo: str) -> ReservaOut:
     summary="Cancelar una reserva sin pagar",
     responses=errores(404, 409),
 )
-def cancelar_reserva(bd: BD, ahora: Ahora, codigo: str) -> None:
-    with bd.escritura.begin() as s:
+def cancelar_reserva(bd: BD, reloj: Reloj, codigo: str) -> None:
+    with bd.transaccion(reloj) as (s, ahora):
         reservas.cancelar_reserva(s, ahora, codigo)
 
 
@@ -42,12 +50,12 @@ def cancelar_reserva(bd: BD, ahora: Ahora, codigo: str) -> None:
 )
 def pagar(
     bd: BD,
-    ahora: Ahora,
+    reloj: Reloj,
     codigo: str,
     datos: PagoIn,
-    idempotency_key: Annotated[str, Header(min_length=1, max_length=100)],
+    idempotency_key: Annotated[str, CabeceraClave],
 ) -> PagoOut:
-    with bd.escritura.begin() as s:
+    with bd.transaccion(reloj) as (s, ahora):
         pago = pagos.pagar(s, ahora, codigo, datos.token_pago, idempotency_key)
         resultado = pagos.pago_out(pago)
     # Fuera de la transacción: el intento rechazado debe quedar guardado.

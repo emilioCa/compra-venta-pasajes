@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from time import sleep
+
 from app.models import EstadoPago, Pago
 from tests.conftest import codigo_error
 
@@ -60,3 +63,14 @@ def test_solicitud_de_pago_invalida(api):
     sin_clave = api.http.post(f"/reservas/{codigo}/pagos", json={"token_pago": "tok_aprobado"})
     assert sin_clave.status_code == 422
     assert api.pagar("NOEXISTE").status_code == 404
+
+
+def test_el_plazo_se_mide_despues_de_esperar_el_bloqueo(api, reloj):
+    codigo = api.reservar(1).json()["codigo"]
+    with ThreadPoolExecutor(1) as hilo:
+        with api.bd.transaccion(lambda: reloj.ahora):
+            pago = hilo.submit(api.pagar, codigo)
+            sleep(0.5)  # el pago ya llegó y espera el bloqueo
+            assert not pago.done()
+            reloj.avanzar(minutes=10)
+        assert codigo_error(pago.result()) == "RESERVA_EXPIRADA"

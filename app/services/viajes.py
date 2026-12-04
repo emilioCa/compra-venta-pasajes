@@ -58,7 +58,7 @@ def _consulta_viajes(ahora: datetime):
     return consulta, libres
 
 
-def _viaje_out(v: Viaje, libres: int) -> ViajeOut:
+def _viaje_out(v: Viaje, libres: int, ahora: datetime) -> ViajeOut:
     return ViajeOut(
         id=v.id,
         origen=CiudadOut(id=v.ruta.origen.id, nombre=v.ruta.origen.nombre),
@@ -67,7 +67,7 @@ def _viaje_out(v: Viaje, libres: int) -> ViajeOut:
         llegada=v.salida + timedelta(minutes=v.ruta.duracion_minutos),
         precios={tipo: v.precio(tipo) for tipo in TipoAsiento},
         moneda=config.moneda,
-        asientos_libres=libres,
+        asientos_libres=libres if v.salida > ahora else 0,
     )
 
 
@@ -91,7 +91,7 @@ def buscar_viajes(
         )
         .order_by(Viaje.salida, Viaje.id)
     )
-    return [_viaje_out(v, n) for v, n in filas]
+    return [_viaje_out(v, n, ahora) for v, n in filas]
 
 
 def obtener_viaje(s: Session, ahora: datetime, viaje_id: int) -> ViajeOut:
@@ -99,7 +99,7 @@ def obtener_viaje(s: Session, ahora: datetime, viaje_id: int) -> ViajeOut:
     fila = s.execute(consulta.where(Viaje.id == viaje_id)).one_or_none()
     if fila is None:
         raise no_encontrado(f"viaje {viaje_id}")
-    return _viaje_out(*fila)
+    return _viaje_out(*fila, ahora)
 
 
 def asientos_ocupados(s: Session, ahora: datetime, viaje_id: int) -> set[int]:
