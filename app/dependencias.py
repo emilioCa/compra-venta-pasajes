@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated
 
@@ -11,11 +12,19 @@ def obtener_bd(request: Request) -> BaseDatos:
     return request.app.state.bd
 
 
-def obtener_ahora() -> datetime:
-    return datetime.now(timezone.utc)
+def obtener_reloj() -> Callable[[], datetime]:
+    return lambda: datetime.now(timezone.utc)
 
 
 BD = Annotated[BaseDatos, Depends(obtener_bd)]
+Reloj = Annotated[Callable[[], datetime], Depends(obtener_reloj)]
+
+
+def obtener_ahora(reloj: Reloj) -> datetime:
+    return reloj()
+
+
+# Solo para lecturas: las escrituras toman la hora con BaseDatos.transaccion.
 Ahora = Annotated[datetime, Depends(obtener_ahora)]
 
 

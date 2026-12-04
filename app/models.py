@@ -106,6 +106,16 @@ class Reserva(Base):
     )
 
 
+class ClaveReserva(Base):
+    """Idempotency-Key de una reserva, con la huella de los datos que la crearon."""
+
+    __tablename__ = "claves_reserva"
+    clave: Mapped[str] = mapped_column(primary_key=True)
+    huella: Mapped[str]
+    reserva_id: Mapped[int] = mapped_column(ForeignKey("reservas.id"))
+    reserva: Mapped[Reserva] = relationship()
+
+
 class Pasaje(Base):
     __tablename__ = "pasajes"
     id: Mapped[int] = mapped_column(primary_key=True)

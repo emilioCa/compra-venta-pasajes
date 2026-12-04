@@ -1,7 +1,9 @@
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from sqlalchemy import DateTime, create_engine, event
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
 
@@ -33,8 +35,8 @@ class BaseDatos:
     puede ocupar un asiento entre que se comprueba y se reserva.
     """
 
-    def __init__(self, url: str):
-        self.engine = create_engine(url, connect_args={"timeout": 10})
+    def __init__(self, url: str, segundos_espera: float = 10):
+        self.engine = create_engine(url, connect_args={"timeout": segundos_espera})
 
         @event.listens_for(self.engine, "connect")
         def configurar(conexion, _):
@@ -49,6 +51,16 @@ class BaseDatos:
 
         self.lectura = sessionmaker(self.engine)
         self.escritura = sessionmaker(self.engine.execution_options(escritura=True))
+
+    @contextmanager
+    def transaccion(self, reloj: Callable[[], datetime]) -> Iterator[tuple[Session, datetime]]:
+        """Abre una escritura y lee la hora con el bloqueo ya tomado.
+
+        Si se leyera antes, la espera por el bloqueo permitiría operar fuera de plazo.
+        """
+        with self.escritura.begin() as s:
+            s.connection()  # emite el BEGIN IMMEDIATE, que SQLAlchemy posterga
+            yield s, reloj()
 
     def crear_tablas(self) -> None:
         from app import models  # noqa: F401  (registra las tablas)

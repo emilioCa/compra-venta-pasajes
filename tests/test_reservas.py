@@ -104,3 +104,27 @@ def test_datos_de_pasajero_invalidos(api):
     assert r.status_code == 422
     campos = {d["campo"] for d in r.json()["error"]["detalles"]}
     assert campos == {"body.email", "body.pasajeros.0.nombre"}
+
+
+def test_repetir_la_clave_devuelve_la_misma_reserva(api, reloj):
+    primera = api.reservar(1, clave="k")
+    segunda = api.reservar(1, clave="k")
+    assert (segunda.status_code, segunda.json()) == (201, primera.json())
+    assert len(api.filas(Reserva)) == 1
+
+    reloj.avanzar(minutes=10)  # repetirla no revive una reserva vencida
+    assert api.reservar(1, clave="k").json()["estado"] == "EXPIRADA"
+    assert 1 in api.libres()
+
+
+def test_clave_de_reserva_con_otros_datos(api):
+    api.reservar(1, clave="k")
+    assert codigo_error(api.reservar(2, clave="k")) == "CLAVE_REUTILIZADA"
+    assert api.libres() == {2, 3, 4}
+
+
+def test_una_reserva_fallida_no_consume_la_clave(api):
+    codigo = api.reservar(1).json()["codigo"]
+    assert api.reservar(1, clave="k").status_code == 409
+    api.http.delete(f"/reservas/{codigo}")
+    assert api.reservar(1, clave="k").status_code == 201

@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.dependencias import obtener_ahora
+from app.dependencias import obtener_reloj
 from app.main import crear_app
 from app.models import Asiento, Bus, Ciudad, Ruta, TipoAsiento, Viaje
 
@@ -26,12 +26,13 @@ class Api:
         self.http = http
         self.bd = bd
 
-    def reservar(self, *asientos: int, viaje: int = 1):
+    def reservar(self, *asientos: int, viaje: int = 1, clave: str | None = None):
         pasajeros = [
             {"asiento_id": a, "nombre": f"Pasajero {a}", "documento": f"DOC-{a}"} for a in asientos
         ]
         cuerpo = {"viaje_id": viaje, "email": "ana@example.com", "pasajeros": pasajeros}
-        return self.http.post("/reservas", json=cuerpo)
+        cabeceras = {"Idempotency-Key": clave} if clave else {}
+        return self.http.post("/reservas", json=cuerpo, headers=cabeceras)
 
     def pagar(self, codigo: str, clave: str = "clave-1", token: str = "tok_aprobado"):
         return self.http.post(
@@ -73,7 +74,7 @@ def api(tmp_path, reloj):
     Bus 1: asientos 1-3 semicama (10.001) y 4 cama (20.000). Bus 2: asiento 5.
     """
     app = crear_app(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
-    app.dependency_overrides[obtener_ahora] = lambda: reloj.ahora
+    app.dependency_overrides[obtener_reloj] = lambda: lambda: reloj.ahora
     with TestClient(app, base_url="http://testserver/api/v1") as http:
         bd = app.state.bd
         with bd.escritura.begin() as s:

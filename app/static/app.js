@@ -1,7 +1,6 @@
 "use strict";
 
 const API = "/api/v1";
-const ZONA = "America/Santiago";
 const MAX_ACTIVIDAD = 20;
 
 const $ = (id) => document.getElementById(id);
@@ -13,8 +12,8 @@ const estado = {
   asientos: [],
   elegidos: new Map(), // id de asiento -> { nombre, documento }
   datosLibres: [], // datos de asientos soltados, para reutilizarlos en el siguiente
-  reserva: null,
-  pasajeConsultado: null,
+  reserva: null, // como mucho hay una reserva o un pasaje abierto
+  pasaje: null,
 };
 
 // --- Utilidades ---
@@ -33,7 +32,7 @@ function el(etiqueta, props = {}, ...hijos) {
 const dinero = (monto, moneda) =>
   new Intl.NumberFormat("es-CL", { style: "currency", currency: moneda }).format(monto);
 
-// Las fechas llegan en hora de Chile: se leen del texto, sin pasar por la zona del navegador.
+// Las fechas llegan en la zona de la API: se leen del texto, sin pasar por la del navegador.
 const hora = (iso) => iso.slice(11, 16);
 const dia = (iso) =>
   new Intl.DateTimeFormat("es-CL", {
@@ -77,6 +76,15 @@ class ErrorApi extends Error {
     this.detalles = detalles;
   }
 }
+
+/** Con un 4xx la API rechazó la solicitud; sin respuesta o con un 5xx no se sabe si la procesó. */
+const esDefinitivo = (e) => e.status >= 400 && e.status < 500;
+
+// crypto.randomUUID solo existe en localhost o HTTPS; getRandomValues, siempre.
+const nuevaClave = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
 
 let desfaseReloj = 0; // hora del servidor menos hora del navegador
 
@@ -157,10 +165,18 @@ async function accion(tarea) {
     ocupado = false;
     const perdido = document.activeElement === document.body;
     if (perdido && foco?.isConnected) foco.focus({ preventScroll: true });
+    sincronizarConUrl(); // por si se pulsó atrás o adelante durante la acción
   }
 }
 
 // --- Búsqueda ---
+
+async function cargarConfiguracion() {
+  const { zona_horaria: timeZone, max_asientos_reserva: maximo } = await llamar("GET", "/configuracion");
+  $("cantidad").max = maximo;
+  // «sv-SE» da el formato AAAA-MM-DD que usa el campo de fecha.
+  $("fecha").value = new Intl.DateTimeFormat("sv-SE", { timeZone }).format(Date.now() + 86_400_000);
+}
 
 async function cargarCiudades() {
   const ciudades = await llamar("GET", "/ciudades");
@@ -185,7 +201,7 @@ async function buscar() {
     pasajeros: cantidad,
   });
   const viajes = await llamar("GET", `/viajes?${filtros}`);
-  cerrarReserva();
+  cerrar();
   soltarAsientos();
   Object.assign(estado, { viajes, cantidad, viaje: null });
   $("s-asientos").hidden = true;
@@ -233,12 +249,13 @@ async function elegirViaje(viaje) {
 
 function soltar(id) {
   const datos = estado.elegidos.get(id);
-  if (datos.nombre || datos.documento) estado.datosLibres.push(datos);
+  if (datos.nombre || datos.documento) estado.datosLibres.unshift(datos);
   estado.elegidos.delete(id);
 }
 
 function soltarAsientos() {
-  for (const id of [...estado.elegidos.keys()]) soltar(id);
+  // Del último al primero, para que los datos vuelvan a salir en el mismo orden.
+  for (const id of [...estado.elegidos.keys()].reverse()) soltar(id);
 }
 
 function pintarAsientos() {
@@ -276,14 +293,18 @@ function alternarAsiento(id) {
   if (estado.elegidos.has(id)) {
     soltar(id);
   } else {
+    let datos;
     if (estado.elegidos.size >= estado.cantidad) {
       if (estado.cantidad > 1) {
         avisar(`Ya elegiste ${estado.cantidad} asientos. Suelta uno o busca con más pasajeros.`);
         return;
       }
-      soltarAsientos(); // con un solo pasajero, elegir otro asiento lo cambia
+      // Con un solo pasajero, elegir otro asiento lo cambia y conserva sus datos.
+      [datos] = estado.elegidos.values();
+      estado.elegidos.clear();
     }
-    estado.elegidos.set(id, estado.datosLibres.shift() ?? { nombre: "", documento: "" });
+    datos ??= estado.datosLibres.shift() ?? { nombre: "", documento: "" };
+    estado.elegidos.set(id, datos);
   }
   for (const boton of $("bus").children) {
     boton.setAttribute("aria-pressed", estado.elegidos.has(Number(boton.dataset.id)));
@@ -338,22 +359,44 @@ function rellenar() {
   pintarPasajeros();
 }
 
+let intentoReserva = null; // reserva sin respuesta: se reintenta con la misma clave
+
+const enviarReserva = ({ cuerpo, clave }) =>
+  llamar("POST", "/reservas", cuerpo, { "Idempotency-Key": clave });
+
+/** Los datos cambiaron tras un envío sin respuesta: si aquel creó una reserva, la cancela. */
+async function descartarIntento() {
+  try {
+    const reserva = await enviarReserva(intentoReserva);
+    if (reserva.estado === "PENDIENTE") await llamar("DELETE", rutaReserva(reserva.codigo));
+  } catch (e) {
+    if (!esDefinitivo(e)) throw e;
+  }
+  intentoReserva = null;
+}
+
 async function reservar() {
   const cuerpo = {
     viaje_id: estado.viaje.id,
     email: $("email").value,
     pasajeros: asientosElegidos().map((a) => ({ asiento_id: a.id, ...estado.elegidos.get(a.id) })),
   };
+  if (intentoReserva && JSON.stringify(intentoReserva.cuerpo) !== JSON.stringify(cuerpo)) {
+    await descartarIntento();
+  }
+  intentoReserva ??= { cuerpo, clave: nuevaClave() };
   let reserva;
   try {
-    reserva = await llamar("POST", "/reservas", cuerpo);
+    reserva = await enviarReserva(intentoReserva);
   } catch (e) {
+    if (esDefinitivo(e)) intentoReserva = null;
     if (e.codigo === "ASIENTO_NO_DISPONIBLE") await recargarAsientos();
     throw e;
   }
+  intentoReserva = null;
   estado.elegidos.clear();
   estado.datosLibres = [];
-  abrirReserva(reserva);
+  abrir({ reserva });
 }
 
 /** Otro comprador se adelantó: se sueltan solo los asientos perdidos. */
@@ -368,36 +411,67 @@ async function recargarAsientos() {
 // --- Reserva, pago y anulación ---
 
 const rutaReserva = (codigo) => `/reservas/${codigo}`;
-const codigoEnUrl = () => new URLSearchParams(location.hash.slice(1)).get("reserva");
+const rutaPasaje = (codigo) => `/pasajes/${codigo}`;
 
-function abrirReserva(reserva, pasajeConsultado = null) {
-  Object.assign(estado, { reserva, pasajeConsultado });
-  if (codigoEnUrl() !== reserva.codigo) history.pushState(null, "", `#reserva=${reserva.codigo}`);
+let hashAtendido = ""; // último hash mostrado o intentado, para no repetir uno que falla
+
+function abrir({ reserva = null, pasaje = null }, { desdeUrl = false } = {}) {
+  Object.assign(estado, { reserva, pasaje });
+  const hash = reserva ? `#reserva=${reserva.codigo}` : `#pasaje=${pasaje.codigo}`;
+  if (location.hash !== hash) {
+    // Desde la URL solo se corrige la entrada actual, para no atascar el botón Atrás.
+    history[desdeUrl ? "replaceState" : "pushState"](null, "", hash);
+  }
+  hashAtendido = hash;
   $("s-viajes").hidden = true;
   $("s-asientos").hidden = true;
-  pintarReserva();
+  pintarAbierto();
   mostrar("s-reserva", "t-reserva");
 }
 
-function cerrarReserva() {
-  estado.reserva = null;
+function ocultar() {
+  Object.assign(estado, { reserva: null, pasaje: null });
   $("s-reserva").hidden = true;
-  if (location.hash) history.pushState(null, "", location.pathname);
 }
 
-async function refrescarReserva() {
-  estado.reserva = await llamar("GET", rutaReserva(estado.reserva.codigo));
-  pintarReserva();
+function cerrar() {
+  ocultar();
+  if (location.hash) history.pushState(null, "", location.pathname);
+  hashAtendido = "";
 }
+
+async function refrescar() {
+  if (estado.reserva) estado.reserva = await llamar("GET", rutaReserva(estado.reserva.codigo));
+  else estado.pasaje = await llamar("GET", rutaPasaje(estado.pasaje.codigo));
+  pintarAbierto();
+}
+
+const pintarAbierto = () => (estado.reserva ? pintarReserva() : pintarPasaje());
 
 const boton = (texto, tarea, className = "") =>
   el("button", { type: "button", className, onclick: () => accion(tarea) }, texto);
 
 const etiquetaEstado = (valor) => el("span", { className: `estado ${valor}` }, valor);
 
+const dato = (titulo, valor) => el("div", {}, el("dt", {}, titulo), el("dd", {}, valor));
+
+const datosViaje = (pasaje) =>
+  el(
+    "dl",
+    { className: "datos" },
+    dato("Viaje", `${pasaje.origen} a ${pasaje.destino}`),
+    dato("Salida", `${dia(pasaje.salida)}, ${hora(pasaje.salida)}`),
+  );
+
+function pintarPasaje() {
+  const p = estado.pasaje;
+  $("t-reserva").replaceChildren("Pasaje ", el("span", { className: "codigo" }, p.codigo));
+  const acciones = el("div", { className: "acciones" }, boton("Buscar otro viaje", nuevaBusqueda));
+  $("reserva").replaceChildren(datosViaje(p), acciones, filaPasaje(p));
+}
+
 function pintarReserva() {
   const r = estado.reserva;
-  const viaje = r.pasajes[0];
   $("t-reserva").replaceChildren(
     "Reserva ",
     el("span", { className: "codigo" }, r.codigo),
@@ -405,15 +479,8 @@ function pintarReserva() {
     etiquetaEstado(r.estado),
   );
 
-  const dato = (titulo, valor) => el("div", {}, el("dt", {}, titulo), el("dd", {}, valor));
-  const datos = el(
-    "dl",
-    { className: "datos" },
-    dato("Viaje", `${viaje.origen} a ${viaje.destino}`),
-    dato("Salida", `${dia(viaje.salida)}, ${hora(viaje.salida)}`),
-    dato("Total", dinero(r.total, r.moneda)),
-    dato("Email", r.email),
-  );
+  const datos = datosViaje(r.pasajes[0]);
+  datos.append(dato("Total", dinero(r.total, r.moneda)), dato("Email", r.email));
   const acciones = el("div", { className: "acciones" });
   if (r.estado === "PENDIENTE") {
     datos.append(dato("Tiempo para pagar", el("span", { id: "cuenta" })));
@@ -440,7 +507,6 @@ function filaPasaje(p) {
   );
   if (p.reembolso) info.append(el("p", {}, `Reembolso: ${dinero(p.reembolso.monto, p.moneda)}`));
   const fila = el("div", { className: "pasaje" }, info);
-  if (p.codigo === estado.pasajeConsultado) fila.classList.add("consultado");
   if (p.estado === "EMITIDO") {
     const anularlo = boton("Anular", () => anular(p));
     anularlo.setAttribute("aria-label", `Anular pasaje de ${p.nombre}, asiento ${p.asiento}`);
@@ -451,12 +517,6 @@ function filaPasaje(p) {
 
 const claves = new Map(); // pagos sin respuesta: se reintentan con la misma clave
 
-// crypto.randomUUID solo existe en localhost o HTTPS; getRandomValues, siempre.
-const nuevaClave = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-    b.toString(16).padStart(2, "0"),
-  ).join("");
-
 async function pagar(token) {
   const { codigo } = estado.reserva;
   const intento = `${codigo}:${token}`;
@@ -465,16 +525,15 @@ async function pagar(token) {
   try {
     await llamar("POST", `${rutaReserva(codigo)}/pagos`, { token_pago: token }, cabeceras);
   } catch (e) {
-    // Sin respuesta o con un error 5xx no se sabe si se cobró: se conserva la clave.
-    if (e.status >= 400 && e.status < 500) {
+    if (esDefinitivo(e)) {
       claves.delete(intento);
-      await refrescarReserva();
+      await refrescar();
     }
     if (e.codigo === "PAGO_RECHAZADO") throw new Error("Pago rechazado. Puedes volver a intentarlo.");
     throw e;
   }
   claves.delete(intento);
-  await refrescarReserva();
+  await refrescar();
   avisar("Pago aprobado. Los pasajes están emitidos.");
 }
 
@@ -482,31 +541,31 @@ async function cancelar() {
   try {
     await llamar("DELETE", rutaReserva(estado.reserva.codigo));
   } catch (e) {
-    if (e.status === 409) await refrescarReserva();
+    if (e.status === 409) await refrescar();
     throw e;
   }
-  await refrescarReserva();
+  await refrescar();
   avisar("Reserva cancelada. Los asientos quedaron libres.");
 }
 
 async function anular(pasaje) {
   let anulado;
   try {
-    anulado = await llamar("POST", `/pasajes/${pasaje.codigo}/anulacion`);
+    anulado = await llamar("POST", `${rutaPasaje(pasaje.codigo)}/anulacion`);
   } catch (e) {
-    if (e.status === 409) await refrescarReserva();
+    if (e.status === 409) await refrescar();
     throw e;
   }
-  await refrescarReserva();
+  await refrescar();
   avisar(`Pasaje anulado. Reembolso: ${dinero(anulado.reembolso.monto, anulado.moneda)}`);
 }
 
 async function nuevaBusqueda() {
-  cerrarReserva();
+  cerrar();
   $("origen").focus();
 }
 
-async function consultar(codigo) {
+async function consultar(codigo, opciones) {
   if (!/^[A-Z0-9]+$/.test(codigo)) throw new Error("El código solo lleva letras y números.");
   const buscarEn = async (ruta) => {
     try {
@@ -517,10 +576,10 @@ async function consultar(codigo) {
     }
   };
   const reserva = await buscarEn(rutaReserva(codigo));
-  if (reserva) return abrirReserva(reserva);
-  const pasaje = await buscarEn(`/pasajes/${codigo}`);
+  if (reserva) return abrir({ reserva }, opciones);
+  const pasaje = await buscarEn(rutaPasaje(codigo));
   if (!pasaje) throw new Error(`No hay ninguna reserva ni pasaje con el código ${codigo}.`);
-  abrirReserva(await llamar("GET", rutaReserva(pasaje.reserva_codigo)), pasaje.codigo);
+  abrir({ pasaje }, opciones);
 }
 
 // --- Cuenta regresiva ---
@@ -537,7 +596,7 @@ function actualizarCuenta() {
   if (segundos === 0 && !ocupado && Date.now() >= proximaConsulta) {
     proximaConsulta = Date.now() + 3000;
     accion(async () => {
-      await refrescarReserva();
+      await refrescar();
       if (estado.reserva.estado === "EXPIRADA") {
         avisar("La reserva venció y sus asientos se liberaron.");
       }
@@ -554,11 +613,14 @@ function alEnviar(id, tarea) {
   });
 }
 
-async function abrirDesdeUrl() {
-  const codigo = codigoEnUrl();
-  if (codigo === (estado.reserva?.codigo ?? null)) return;
-  if (codigo) await consultar(codigo.toUpperCase());
-  else cerrarReserva();
+/** Muestra lo que indica la URL. Si hay una acción en curso, se repite cuando termina. */
+function sincronizarConUrl() {
+  if (ocupado || location.hash === hashAtendido) return;
+  hashAtendido = location.hash;
+  const parametros = new URLSearchParams(location.hash.slice(1));
+  const codigo = parametros.get("reserva") ?? parametros.get("pasaje");
+  ocultar();
+  if (codigo) accion(() => consultar(codigo.toUpperCase(), { desdeUrl: true }));
 }
 
 alEnviar("form-buscar", buscar);
@@ -566,13 +628,10 @@ alEnviar("form-reserva", reservar);
 alEnviar("form-consulta", () => consultar($("codigo").value.trim().toUpperCase()));
 $("rellenar").addEventListener("click", rellenar);
 // popstate cubre atrás, adelante y los cambios manuales del hash.
-window.addEventListener("popstate", () => accion(abrirDesdeUrl));
+window.addEventListener("popstate", sincronizarConUrl);
 setInterval(actualizarCuenta, 1000);
 
-// «sv-SE» da el formato AAAA-MM-DD que usa el campo de fecha.
-const formatoFecha = new Intl.DateTimeFormat("sv-SE", { timeZone: ZONA });
-$("fecha").value = formatoFecha.format(Date.now() + 86_400_000);
 accion(async () => {
+  await cargarConfiguracion();
   await cargarCiudades();
-  await abrirDesdeUrl();
-});
+}); // al terminar abre la reserva o el pasaje de la URL

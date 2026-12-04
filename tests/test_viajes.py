@@ -12,6 +12,11 @@ def buscar(api, fecha, **extra):
     return api.http.get("/viajes", params=params)
 
 
+def test_configuracion(api):
+    esperada = {"zona_horaria": "America/Santiago", "max_asientos_reserva": 6}
+    assert api.http.get("/configuracion").json() == esperada
+
+
 def test_ciudades(api):
     assert [c["nombre"] for c in api.http.get("/ciudades").json()] == ["Santiago", "Temuco"]
 
@@ -33,8 +38,7 @@ def test_busqueda_filtra_por_cantidad_de_asientos(api):
 def test_busqueda_omite_viajes_que_ya_salieron(api, reloj):
     reloj.avanzar(hours=24)
     assert buscar(api, "2027-01-11").json() == []
-    mapa = api.http.get("/viajes/1/asientos").json()
-    assert not any(a["disponible"] for a in mapa)
+    assert api.libres() == set()
 
 
 @pytest.mark.parametrize(

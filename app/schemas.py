@@ -47,6 +47,11 @@ class PagoIn(BaseModel):
 # --- Salida ---
 
 
+class ConfiguracionOut(BaseModel):
+    zona_horaria: str
+    max_asientos_reserva: int
+
+
 class CiudadOut(BaseModel):
     id: int
     nombre: str
@@ -77,9 +82,10 @@ class ReembolsoOut(BaseModel):
 
 
 class PasajeOut(BaseModel):
+    """No incluye el código de la reserva: un pasaje solo da acceso a sí mismo."""
+
     codigo: str
     estado: EstadoPasaje
-    reserva_codigo: str
     viaje_id: int
     origen: str
     destino: str
